@@ -1,6 +1,6 @@
 import SwiftUI
 
-// MARK: - 羊驼几何形状（300 x 340 坐标系）
+// MARK: - 羊驼几何形状（300 x 340 坐标系，侧轮廓朝右）
 
 enum LlamaGeom {
     static func ellipse(_ cx: CGFloat, _ cy: CGFloat, _ rx: CGFloat, _ ry: CGFloat) -> Path {
@@ -22,25 +22,37 @@ enum LlamaGeom {
         return p.applying(t)
     }
 
-    /// 尾巴、耳朵以外的身体
-    static func body() -> Path {
+    /// 四条细腿（含蹄子位置）
+    static func legs() -> Path {
         var p = Path()
-        p.addPath(capsule(84, 292, 26, 72))
-        p.addPath(capsule(114, 292, 26, 72))
-        p.addPath(capsule(182, 292, 26, 72))
-        p.addPath(capsule(212, 292, 26, 72))
-        p.addPath(ellipse(138, 205, 100, 62))
-        p.addPath(ellipse(92, 222, 56, 46))
-        p.addPath(ellipse(196, 208, 50, 56))
-        p.addPath(capsule(214, 128, 62, 150, 6))
-        p.addPath(ellipse(226, 72, 36, 27))
-        p.addPath(ellipse(253, 84, 23, 19))
+        p.addPath(capsule(92, 270, 17, 56))
+        p.addPath(capsule(114, 270, 17, 56))
+        p.addPath(capsule(174, 270, 17, 56))
+        p.addPath(capsule(196, 270, 17, 56))
         return p
     }
 
-    static func tail() -> Path { ellipse(40, 188, 22, 30) }
-    static func earLeft() -> Path { capsule(206, 32, 15, 44, -12) }
-    static func earRight() -> Path { capsule(235, 30, 15, 44, 10) }
+    /// 蹄子
+    static func hoof(_ cx: CGFloat) -> Path {
+        Path(roundedRect: CGRect(x: cx - 8.5, y: 292, width: 17, height: 14), cornerRadius: 6)
+    }
+
+    /// 身体：躯干 + 胸 + 臀 + 长脖 + 头 + 口鼻 + 尾
+    static func body() -> Path {
+        var p = Path()
+        p.addPath(ellipse(130, 216, 86, 56))
+        p.addPath(ellipse(178, 202, 44, 50))
+        p.addPath(ellipse(88, 224, 46, 40))
+        p.addPath(capsule(200, 140, 44, 110, 7))
+        p.addPath(ellipse(224, 82, 33, 25))
+        p.addPath(ellipse(246, 90, 19, 14))
+        p.addPath(ellipse(44, 204, 17, 23))
+        return p
+    }
+
+    static func tail() -> Path { ellipse(44, 204, 17, 23) }
+    static func earLeft() -> Path { capsule(208, 44, 13, 38, -10) }
+    static func earRight() -> Path { capsule(232, 42, 13, 38, 8) }
 }
 
 private func sn(_ x: CGFloat) -> CGFloat { CGFloat(sin(Double(x))) }
@@ -56,6 +68,7 @@ struct LlamaView: View {
     var lastDrinkAt: Date? = nil
     var lastGoalAt: Date? = nil
     var pokeAt: Date? = nil
+    var skin: SkinDef = SkinDef.all[0]
 
     var body: some View {
         TimelineView(.animation(minimumInterval: 1.0 / 30.0)) { timeline in
@@ -112,22 +125,28 @@ struct LlamaView: View {
         ctx.translateBy(x: -150, y: -335)
         ctx.translateBy(x: 0, y: -bounce)
 
-        // --- 会动的小部件：耳朵、尾巴 ---
+        // --- 耳朵、尾巴 ---
         let cycle = tf.truncatingRemainder(dividingBy: 5.3)
         let flick: CGFloat = cycle < 0.45 ? sn(cycle / 0.45 * .pi * 2) * 7 : 0
-        let earL = LlamaGeom.rotated(LlamaGeom.earLeft(), around: CGPoint(x: 209, y: 52), deg: sn(tf * 1.3) * 2.5 + flick)
-        let earR = LlamaGeom.rotated(LlamaGeom.earRight(), around: CGPoint(x: 233, y: 50), deg: sn(tf * 1.3 + 0.7) * 2.5 - flick)
-        let tail = LlamaGeom.rotated(LlamaGeom.tail(), around: CGPoint(x: 58, y: 206), deg: sn(tf * (achieved ? 4.5 : 2.2)) * 6)
+        let earL = LlamaGeom.rotated(LlamaGeom.earLeft(), around: CGPoint(x: 209, y: 58), deg: sn(tf * 1.3) * 2.5 + flick)
+        let earR = LlamaGeom.rotated(LlamaGeom.earRight(), around: CGPoint(x: 231, y: 56), deg: sn(tf * 1.3 + 0.7) * 2.5 - flick)
+        let tail = LlamaGeom.rotated(LlamaGeom.tail(), around: CGPoint(x: 58, y: 210), deg: sn(tf * (achieved ? 4.5 : 2.2)) * 6)
 
+        // --- 腿（后腿在前、前腿在后，简化为同层） ---
+        ctx.fill(LlamaGeom.legs(), with: .color(skin.legColor))
+        for cx in [92, 114, 174, 196] {
+            ctx.fill(LlamaGeom.hoof(CGFloat(cx)), with: .color(skin.legColor))
+        }
+
+        // --- 身体底色 ---
         var shape = LlamaGeom.body()
         shape.addPath(tail)
         shape.addPath(earL)
         shape.addPath(earR)
+        ctx.fill(shape, with: .color(skin.bodyColor))
 
-        ctx.fill(shape, with: .color(Color(hex: 0xF0F1F3)))
-
-        // --- 彩色分层液体（表面带波浪） ---
-        var bands: [(UInt32, CGFloat, CGFloat)] = []   // color, topY, height
+        // --- 彩色分层液体（表面带波浪，裁切在身体内） ---
+        var bands: [(UInt32, CGFloat, CGFloat)] = []
         var used: CGFloat = 0
         for e in entries {
             if used >= 340 { break }
@@ -157,7 +176,6 @@ struct LlamaView: View {
                         p.addLine(to: CGPoint(x: 320, y: bottomY))
                         p.closeSubpath()
                         layer.fill(p, with: .color(Color(hex: b.0)))
-                        // 水面高光
                         var line = Path()
                         var first = true
                         x = -20
@@ -168,14 +186,37 @@ struct LlamaView: View {
                         }
                         layer.stroke(line, with: .color(Color.white.opacity(0.35)), lineWidth: 1.6)
                     } else {
-                        layer.fill(Path(CGRect(x: -20, y: b.1 - 0.4, width: 340, height: b.2 + 0.8)), with: .color(Color(hex: b.0)))
+                        layer.fill(Path(CGRect(x: -20, y: b.1 - 0.4, width: 340, height: b.2 + 0.8)),
+                                   with: .color(Color(hex: b.0)))
                     }
                 }
             }
         }
 
-        // --- 眼睛 / 腮红 ---
-        let eyeC = CGPoint(x: 231, y: 66)
+        // --- 装饰毯 ---
+        let blanket = Path(roundedRect: CGRect(x: 62, y: 176, width: 106, height: 54), cornerRadius: 14)
+        ctx.fill(blanket, with: .color(Color(hex: 0xF6B26B)))
+        for i in 0..<5 {
+            let x = 70 + CGFloat(i) * 21
+            var tri = Path()
+            tri.move(to: CGPoint(x: x, y: 228))
+            tri.addLine(to: CGPoint(x: x + 7, y: 238))
+            tri.addLine(to: CGPoint(x: x + 14, y: 228))
+            tri.closeSubpath()
+            ctx.fill(tri, with: .color(Color(hex: 0xF6B26B)))
+        }
+        let medallion = Circle().path(in: CGRect(x: 98, y: 184, width: 38, height: 38))
+        ctx.fill(medallion, with: .color(Color(hex: 0x7A6BB0)))
+        let medallionInner = Circle().path(in: CGRect(x: 108, y: 194, width: 18, height: 18))
+        ctx.fill(medallionInner, with: .color(Color(hex: 0xF6D26B)))
+
+        // --- 口鼻 / 耳内（肤色盖在液体之上） ---
+        ctx.fill(LlamaGeom.ellipse(246, 90, 19, 14), with: .color(skin.faceColor))
+        ctx.fill(LlamaGeom.capsule(208, 46, 7, 26, -10), with: .color(skin.faceColor.opacity(0.85)))
+        ctx.fill(LlamaGeom.capsule(232, 44, 7, 26, 8), with: .color(skin.faceColor.opacity(0.85)))
+
+        // --- 眼睛 / 鼻子 / 嘴 / 腮红 ---
+        let eyeC = CGPoint(x: 224, y: 76)
         if achieved {
             var arc = Path()
             arc.addArc(center: eyeC, radius: 4.4, startAngle: .degrees(15), endAngle: .degrees(165), clockwise: false)
@@ -186,13 +227,25 @@ struct LlamaView: View {
                 let rect = CGRect(x: eyeC.x - 3, y: eyeC.y - 4.4 * open, width: 6, height: 8.8 * open)
                 ctx.fill(Path(roundedRect: rect, cornerRadius: 3), with: .color(Color(hex: 0x24323E)))
                 if open > 0.8 {
-                    ctx.fill(Path(ellipseIn: CGRect(x: eyeC.x - 2.1, y: eyeC.y - 3.6, width: 2.4, height: 2.4)), with: .color(Color.white.opacity(0.9)))
+                    ctx.fill(Path(ellipseIn: CGRect(x: eyeC.x - 2.1, y: eyeC.y - 3.6, width: 2.4, height: 2.4)),
+                             with: .color(Color.white.opacity(0.9)))
                 }
             } else {
-                ctx.fill(Path(roundedRect: CGRect(x: eyeC.x - 3.4, y: eyeC.y - 1, width: 6.8, height: 2), cornerRadius: 1), with: .color(Color(hex: 0x24323E)))
+                ctx.fill(Path(roundedRect: CGRect(x: eyeC.x - 3.4, y: eyeC.y - 1, width: 6.8, height: 2), cornerRadius: 1),
+                         with: .color(Color(hex: 0x24323E)))
             }
         }
-        ctx.fill(Path(ellipseIn: CGRect(x: 240, y: 75, width: 9, height: 5)), with: .color(Color(hex: 0xF48FB1).opacity(0.35)))
+        // 鼻子
+        ctx.fill(Circle().path(in: CGRect(x: 250.5, y: 82.5, width: 3.6, height: 3.6)),
+                 with: .color(Color(hex: 0x24323E)))
+        // 嘴
+        var smile = Path()
+        smile.addArc(center: CGPoint(x: 244, y: 91), radius: 6.5,
+                     startAngle: .degrees(25), endAngle: .degrees(155), clockwise: false)
+        ctx.stroke(smile, with: .color(Color(hex: 0x24323E)), style: StrokeStyle(lineWidth: 1.8, lineCap: .round))
+        // 腮红
+        ctx.fill(Path(ellipseIn: CGRect(x: 214, y: 87, width: 10, height: 5)),
+                 with: .color(Color(hex: 0xF48FB1).opacity(0.35)))
 
         // --- 目标达成时环绕的小星星 ---
         if achieved {
