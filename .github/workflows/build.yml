@@ -3,15 +3,11 @@ name: Build Unsigned IPA
 on:
   push:
     branches: [ main ]
-    paths:
-      - 'Sources/**'
-      - 'Resources/**'
-      - 'project.yml'
-      - '.github/workflows/build.yml'
   workflow_dispatch:
 
 permissions:
   contents: write
+  issues: write
 
 concurrency:
   group: ios-build
@@ -19,7 +15,6 @@ concurrency:
 
 jobs:
   build:
-    if: github.actor != 'github-actions[bot]'
     runs-on: macos-15
     steps:
       - name: Checkout
@@ -54,8 +49,8 @@ jobs:
       - name: Verify app bundle
         run: |
           APP=build/Build/Products/Release-iphoneos/DrinkAlpaca.app
-          ls -la "$APP"
-          test -f "$APP/Assets.car" || { echo "Assets.car missing" >&2; exit 1; }
+          ls -la "$APP" | tee -a build.log
+          test -f "$APP/Assets.car" || { echo "Assets.car missing" | tee -a build.log; exit 1; }
 
       - name: Package IPA
         run: |
@@ -72,29 +67,21 @@ jobs:
           body: 自动构建的未签名 IPA（用 AltStore / SideStore 安装，免费 Apple ID 签名）
           files: DrinkAlpaca.ipa
 
-      - name: Clean stale error log
-        if: success()
-        run: |
-          if [ -f build_error.log ]; then
-            git config user.name "github-actions[bot]"
-            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-            git pull --rebase origin main || true
-            git rm -f build_error.log
-            git commit -m "build ok, clean log [skip ci]" || true
-            git push origin HEAD:main || true
-          fi
-
-      - name: Save build error log
+      - name: Report build error as issue
         if: failure()
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_ID: ${{ github.run_number }}
         run: |
           {
-            echo "run: ${{ github.run_number }}"
-            echo "----- tail of build.log -----"
-            tail -n 140 build.log 2>/dev/null || echo "(no build.log)"
-          } > build_error.log
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git pull --rebase origin main || true
-          git add -f build_error.log
-          git commit -m "build error run ${{ github.run_number }} [skip ci]" || true
-          git push origin HEAD:main || true
+            echo "run: $RUN_ID"
+            echo '```'
+            tail -n 150 build.log 2>/dev/null || echo "(no build.log)"
+            echo '```'
+          } > err.md
+          jq -n --rawfile body err.md '{title: ("build error run " + env.RUN_ID), body: $body}' > payload.json
+          curl -sS -X POST \
+            -H "Authorization: Bearer $GH_TOKEN" \
+            -H "Accept: application/vnd.github+json" \
+            "$GITHUB_API_URL/repos/${{ github.repository }}/issues" \
+            -d @payload.json | head -c 400
