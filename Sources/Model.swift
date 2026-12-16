@@ -1,0 +1,521 @@
+import SwiftUI
+import Combine
+import UIKit
+import UserNotifications
+
+// MARK: - Color helper
+
+extension Color {
+    init(hex: UInt32, alpha: Double = 1) {
+        self.init(.sRGB,
+                  red: Double((hex >> 16) & 0xFF) / 255.0,
+                  green: Double((hex >> 8) & 0xFF) / 255.0,
+                  blue: Double(hex & 0xFF) / 255.0,
+                  opacity: alpha)
+    }
+}
+
+// MARK: - Drink catalog
+
+struct DrinkType: Identifiable, Equatable {
+    enum IconKind { case glass, cup, mug, bottle, can, llama }
+    let id: String
+    let name: String
+    let en: String
+    let colorHex: UInt32
+    let icon: IconKind
+    var color: Color { Color(hex: colorHex) }
+}
+
+enum DrinkCatalog {
+    static let all: [DrinkType] = [
+        DrinkType(id: "llama", name: "羊驼特调", en: "LLAMA LLAMA", colorHex: 0xF48FB1, icon: .llama),
+        DrinkType(id: "water", name: "水", en: "WATER", colorHex: 0x35B6E8, icon: .glass),
+        DrinkType(id: "greentea", name: "绿茶", en: "GREEN TEA", colorHex: 0x8BC34A, icon: .cup),
+        DrinkType(id: "coffee", name: "咖啡", en: "COFFEE", colorHex: 0x7A5340, icon: .cup),
+        DrinkType(id: "juice", name: "果汁", en: "JUICE", colorHex: 0xFFA726, icon: .glass),
+        DrinkType(id: "milk", name: "牛奶", en: "MILK", colorHex: 0x9FB4C7, icon: .glass),
+        DrinkType(id: "soda", name: "汽水", en: "SODA", colorHex: 0xE5484D, icon: .can),
+        DrinkType(id: "milktea", name: "奶茶", en: "MILK TEA", colorHex: 0xD7A06A, icon: .cup),
+        DrinkType(id: "coconut", name: "椰子水", en: "COCONUT", colorHex: 0x2EC4B6, icon: .bottle),
+        DrinkType(id: "tea", name: "茶", en: "TEA", colorHex: 0xC98A3D, icon: .mug)
+    ]
+
+    static func type(_ id: String) -> DrinkType {
+        all.first(where: { $0.id == id }) ?? all[1]
+    }
+}
+
+// MARK: - Persistence models
+
+struct DrinkEntry: Codable, Identifiable, Equatable {
+    var id: UUID = UUID()
+    var drinkId: String
+    var ml: Int
+    var time: Date
+}
+
+struct Settings: Codable, Equatable {
+    var goal: Int = 2000
+    var interval: Int = 30          // 提醒间隔（分钟）
+    var activeStart: Int = 8        // 提醒开始（小时）
+    var activeEnd: Int = 22         // 提醒结束（小时）
+    var pausedUntil: Date? = nil
+    var defaultMl: Int = 250
+    var defaultDrinkId: String = "water"
+
+    enum CodingKeys: String, CodingKey {
+        case goal, interval, activeStart, activeEnd, pausedUntil, defaultMl, defaultDrinkId
+    }
+
+    init() {}
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        goal = try c.decodeIfPresent(Int.self, forKey: .goal) ?? 2000
+        interval = try c.decodeIfPresent(Int.self, forKey: .interval) ?? 30
+        activeStart = try c.decodeIfPresent(Int.self, forKey: .activeStart) ?? 8
+        activeEnd = try c.decodeIfPresent(Int.self, forKey: .activeEnd) ?? 22
+        pausedUntil = try c.decodeIfPresent(Date.self, forKey: .pausedUntil)
+        defaultMl = try c.decodeIfPresent(Int.self, forKey: .defaultMl) ?? 250
+        defaultDrinkId = try c.decodeIfPresent(String.self, forKey: .defaultDrinkId) ?? "water"
+    }
+}
+
+struct StoreData: Codable {
+    var days: [String: [DrinkEntry]] = [:]
+    var settings: Settings = Settings()
+
+    enum CodingKeys: String, CodingKey {
+        case days, settings
+    }
+
+    init() {}
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        days = try c.decodeIfPresent([String: [DrinkEntry]].self, forKey: .days) ?? [:]
+        settings = try c.decodeIfPresent(Settings.self, forKey: .settings) ?? Settings()
+    }
+}
+
+// MARK: - App model
+
+final class AppModel: NSObject, ObservableObject, UNUserNotificationCenterDelegate {
+    static let shared = AppModel()
+
+    @Published var store: StoreData = StoreData() {
+        didSet { save() }
+    }
+    @Published var notificationsAllowed = false
+    @Published var celebrate = false
+    @Published var toastText: String?
+    @Published var lastDrinkAt: Date?
+    @Published var lastGoalAt: Date?
+    @Published var reminderPopup: String?
+
+    private(set) var appStart = Date()
+    private var lastReminder: Date?
+    private var snoozeUntil: Date?
+    private var tickTimer: Timer?
+    private var toastWork: DispatchWorkItem?
+    private var celebrateWork: DispatchWorkItem?
+    private var popupWork: DispatchWorkItem?
+
+    let quickDrinkIds = ["llama", "water", "greentea", "coffee", "juice"]
+
+    let reminderMessages = [
+        "咕嘟咕嘟～羊驼提醒你该喝水啦！",
+        "嗓子干干的吧？来一杯水润润～",
+        "别只顾着忙，先喝口水再继续～",
+        "你的小羊驼在等你喂它喝水哦～",
+        "喝水时间到！今天也要水灵灵的",
+        "起来动一动，顺便喝杯水吧～",
+        "羊驼说：一口闷了这杯水！"
+    ]
+
+    // MARK: Files
+
+    private var dataDir: URL {
+        let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+        return base.appendingPathComponent("DrinkAlpaca", isDirectory: true)
+    }
+
+    private var dataFile: URL {
+        dataDir.appendingPathComponent("data.json")
+    }
+
+    private let dayFormatter: DateFormatter = {
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "en_US_POSIX")
+        f.dateFormat = "yyyy-MM-dd"
+        return f
+    }()
+
+    private override init() {
+        super.init()
+        load()
+        let t = Timer(timeInterval: 20, repeats: true) { [weak self] _ in
+            self?.tick()
+        }
+        RunLoop.main.add(t, forMode: .common)
+        tickTimer = t
+    }
+
+    // MARK: Lifecycle
+
+    func onAppear() {
+        UNUserNotificationCenter.current().delegate = self
+        UNUserNotificationCenter.current().getNotificationSettings { [weak self] s in
+            DispatchQueue.main.async {
+                self?.notificationsAllowed = (s.authorizationStatus == .authorized || s.authorizationStatus == .provisional)
+            }
+        }
+        UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound]) { [weak self] granted, _ in
+            DispatchQueue.main.async {
+                self?.notificationsAllowed = granted
+            }
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2) { [weak self] in
+            self?.tick()
+        }
+    }
+
+    func handleScenePhase(_ phase: ScenePhase) {
+        switch phase {
+        case .background:
+            scheduleBackgroundNotification()
+        case .active:
+            cancelScheduledReminder()
+        default:
+            break
+        }
+    }
+
+    func userNotificationCenter(_ center: UNUserNotificationCenter,
+                                willPresent notification: UNNotification,
+                                withCompletionHandler completionHandler: @escaping (UNNotificationPresentationOptions) -> Void) {
+        completionHandler([.banner, .sound])
+    }
+
+    // MARK: Basic queries
+
+    func dayKey(_ date: Date) -> String {
+        dayFormatter.string(from: date)
+    }
+
+    func entries(for date: Date) -> [DrinkEntry] {
+        store.days[dayKey(date)] ?? []
+    }
+
+    func total(for date: Date) -> Int {
+        entries(for: date).reduce(0) { $0 + $1.ml }
+    }
+
+    var todayEntries: [DrinkEntry] {
+        entries(for: Date())
+    }
+
+    var totalToday: Int {
+        total(for: Date())
+    }
+
+    var goal: Int {
+        max(store.settings.goal, 1)
+    }
+
+    var remainingToday: Int {
+        max(0, goal - totalToday)
+    }
+
+    var percentToday: Int {
+        min(100, totalToday * 100 / goal)
+    }
+
+    var streakDays: Int {
+        let cal = Calendar.current
+        var day = Date()
+        var count = 0
+        if total(for: day) < goal {
+            guard let y = cal.date(byAdding: .day, value: -1, to: day) else { return 0 }
+            day = y
+        }
+        while total(for: day) >= goal {
+            count += 1
+            guard let prev = cal.date(byAdding: .day, value: -1, to: day) else { break }
+            day = prev
+            if count > 3650 { break }
+        }
+        return count
+    }
+
+    func achievedDaysInLastWeek() -> Int {
+        let cal = Calendar.current
+        var count = 0
+        for i in 0..<7 {
+            if let d = cal.date(byAdding: .day, value: -i, to: Date()), total(for: d) >= goal {
+                count += 1
+            }
+        }
+        return count
+    }
+
+    // MARK: Mutations
+
+    func add(drinkId: String, ml: Int) {
+        guard ml > 0 else { return }
+        let key = dayKey(Date())
+        let before = totalToday
+        var arr = store.days[key] ?? []
+        arr.append(DrinkEntry(drinkId: drinkId, ml: ml, time: Date()))
+        store.days[key] = arr
+        pruneOldDays()
+        lastReminder = nil
+        snoozeUntil = nil
+        reminderPopup = nil
+        lastDrinkAt = Date()
+        if before < goal && totalToday >= goal {
+            lastGoalAt = Date()
+            triggerCelebration()
+        } else {
+            let name = DrinkCatalog.type(drinkId).name
+            showToast("已记录 · \(name) +\(ml) ml")
+        }
+    }
+
+    func deleteEntry(_ id: UUID) {
+        let key = dayKey(Date())
+        guard var arr = store.days[key] else { return }
+        arr.removeAll { $0.id == id }
+        store.days[key] = arr
+    }
+
+    func clearToday() {
+        store.days.removeValue(forKey: dayKey(Date()))
+    }
+
+    private func pruneOldDays() {
+        let cal = Calendar.current
+        guard let cutoff = cal.date(byAdding: .day, value: -60, to: Date()) else { return }
+        let cutoffKey = dayKey(cutoff)
+        for key in store.days.keys where key < cutoffKey {
+            store.days.removeValue(forKey: key)
+        }
+    }
+
+    // MARK: Reminders
+
+    func resetReminderClock() {
+        lastReminder = Date()
+    }
+
+    func snooze(minutes: Int) {
+        snoozeUntil = Date().addingTimeInterval(Double(minutes) * 60)
+        reminderPopup = nil
+        showToast("好的，\(minutes) 分钟后再叫你")
+    }
+
+    func dismissReminderPopup() {
+        popupWork?.cancel()
+        reminderPopup = nil
+    }
+
+    func drinkDefaultFromReminder() {
+        reminderPopup = nil
+        add(drinkId: store.settings.defaultDrinkId, ml: store.settings.defaultMl)
+    }
+
+    func monthTotal() -> Int {
+        let prefix = currentMonthPrefix()
+        return store.days
+            .filter { $0.key.hasPrefix(prefix) }
+            .reduce(0) { $0 + $1.value.reduce(0) { $0 + $1.ml } }
+    }
+
+    func monthAchievedDays() -> Int {
+        let prefix = currentMonthPrefix()
+        return store.days
+            .filter { $0.key.hasPrefix(prefix) && $0.value.reduce(0) { $0 + $1.ml } >= goal }
+            .count
+    }
+
+    private func currentMonthPrefix() -> String {
+        let key = dayKey(Date())
+        return String(key.prefix(7))
+    }
+
+    func pause(minutes: Int) {
+        store.settings.pausedUntil = Date().addingTimeInterval(Double(minutes) * 60)
+        snoozeUntil = nil
+        reminderPopup = nil
+        cancelScheduledReminder()
+    }
+
+    func resumeReminders() {
+        store.settings.pausedUntil = nil
+        lastReminder = Date()
+    }
+
+    private func isQuietHour(_ date: Date) -> Bool {
+        let h = Calendar.current.component(.hour, from: date)
+        let s = store.settings.activeStart
+        let e = store.settings.activeEnd
+        if e <= s { return false }
+        return h < s || h >= e
+    }
+
+    func tick() {
+        let now = Date()
+
+        if let pu = store.settings.pausedUntil {
+            if now < pu { return }
+            store.settings.pausedUntil = nil
+        }
+
+        if let su = snoozeUntil {
+            if now < su { return }
+            snoozeUntil = nil
+            lastReminder = now
+            fireReminder()
+            return
+        }
+
+        if isQuietHour(now) { return }
+        if totalToday >= goal { return }
+
+        let lastEntry = todayEntries.last?.time ?? .distantPast
+        let base = max(lastEntry, max(lastReminder ?? .distantPast, appStart))
+        if now.timeIntervalSince(base) >= Double(store.settings.interval) * 60 {
+            lastReminder = now
+            fireReminder()
+        }
+    }
+
+    private func reminderBody() -> String {
+        let msg = reminderMessages.randomElement() ?? "该喝水啦！"
+        return "\(msg) 今天已喝 \(totalToday) ml，还差 \(remainingToday) ml～"
+    }
+
+    private func fireReminder() {
+        let msg = reminderMessages.randomElement() ?? "该喝水啦！"
+        reminderPopup = msg
+        popupWork?.cancel()
+        let work = DispatchWorkItem { [weak self] in
+            self?.reminderPopup = nil
+        }
+        popupWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 45, execute: work)
+
+        if notificationsAllowed {
+            let content = UNMutableNotificationContent()
+            content.title = "🦙 喝水羊驼"
+            content.body = reminderBody()
+            content.sound = .default
+            // 前台由 in-app 卡片展示，不重复弹系统横幅
+            if UIApplication.shared.applicationState == .background {
+                UNUserNotificationCenter.current().add(UNNotificationRequest(identifier: UUID().uuidString, content: content, trigger: nil))
+            }
+        }
+    }
+
+    func sendTestReminder() {
+        fireReminder()
+        showToast("已发送提醒")
+    }
+
+    func scheduleBackgroundNotification() {
+        cancelScheduledReminder()
+        let now = Date()
+        if let pu = store.settings.pausedUntil, now < pu { return }
+        if isQuietHour(now) || totalToday >= goal { return }
+        let lastEntry = todayEntries.last?.time ?? .distantPast
+        let base = max(lastEntry, appStart)
+        let interval = Double(max(1, store.settings.interval)) * 60
+        let delay = max(20, interval - now.timeIntervalSince(base))
+        let content = UNMutableNotificationContent()
+        content.title = "🦙 喝水羊驼"
+        content.body = reminderBody()
+        content.sound = .default
+        let trig = UNTimeIntervalNotificationTrigger(timeInterval: delay, repeats: false)
+        UNUserNotificationCenter.current().add(UNNotificationRequest(identifier: "drink.next", content: content, trigger: trig))
+    }
+
+    func cancelScheduledReminder() {
+        UNUserNotificationCenter.current().removePendingNotificationRequests(withIdentifiers: ["drink.next"])
+    }
+
+    func enableNotifications() {
+        UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound]) { [weak self] granted, _ in
+            DispatchQueue.main.async {
+                self?.notificationsAllowed = granted
+                if granted {
+                    self?.showToast("通知已开启")
+                } else {
+                    self?.showToast("未授权：请在系统设置里允许通知")
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) {
+                        self?.openNotificationSettings()
+                    }
+                }
+            }
+        }
+    }
+
+    func openNotificationSettings() {
+        if let url = URL(string: UIApplication.openSettingsURLString) {
+            UIApplication.shared.open(url)
+        }
+    }
+
+    // MARK: Toast / celebration
+
+    func showToast(_ text: String) {
+        toastText = text
+        toastWork?.cancel()
+        let work = DispatchWorkItem { [weak self] in
+            self?.toastText = nil
+        }
+        toastWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2.2, execute: work)
+    }
+
+    private func triggerCelebration() {
+        celebrate = true
+        celebrateWork?.cancel()
+        let work = DispatchWorkItem { [weak self] in
+            self?.celebrate = false
+        }
+        celebrateWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 4.5, execute: work)
+    }
+
+    func dismissCelebration() {
+        celebrateWork?.cancel()
+        celebrate = false
+    }
+
+    // MARK: Persistence
+
+    private func load() {
+        do {
+            let data = try Data(contentsOf: dataFile)
+            let decoder = JSONDecoder()
+            decoder.dateDecodingStrategy = .iso8601
+            store = try decoder.decode(StoreData.self, from: data)
+        } catch {
+            store = StoreData()
+        }
+    }
+
+    private func save() {
+        do {
+            try FileManager.default.createDirectory(at: dataDir, withIntermediateDirectories: true)
+            let encoder = JSONEncoder()
+            encoder.dateEncodingStrategy = .iso8601
+            encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+            let data = try encoder.encode(store)
+            try data.write(to: dataFile, options: .atomic)
+        } catch {
+            // 静默失败：下次修改会再次尝试
+        }
+    }
+}
