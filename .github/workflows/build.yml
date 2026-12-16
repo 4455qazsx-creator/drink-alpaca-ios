@@ -51,6 +51,12 @@ jobs:
             CODE_SIGN_IDENTITY="" \
             build 2>&1 | tee -a build.log | tail -n 100
 
+      - name: Verify app bundle
+        run: |
+          APP=build/Build/Products/Release-iphoneos/DrinkAlpaca.app
+          ls -la "$APP"
+          test -f "$APP/Assets.car" || { echo "Assets.car missing" >&2; exit 1; }
+
       - name: Package IPA
         run: |
           mkdir -p Payload
