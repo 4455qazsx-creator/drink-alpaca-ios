@@ -28,6 +28,12 @@ jobs:
       - name: Install XcodeGen
         run: brew install xcodegen
 
+      - name: Fetch app icon
+        run: |
+          mkdir -p Resources/Assets.xcassets/AppIcon.appiconset
+          curl -fsSL -o /tmp/icon-src.png "https://media.doubao.com/space/api/box/stream/download/all_by_mount_point/MIQ5bVZtcogB0jxi8jscxcgBnW6"
+          sips -z 1024 1024 /tmp/icon-src.png --out Resources/Assets.xcassets/AppIcon.appiconset/icon.png
+
       - name: Generate Xcode project
         run: xcodegen generate 2>&1 | tee build.log
 
