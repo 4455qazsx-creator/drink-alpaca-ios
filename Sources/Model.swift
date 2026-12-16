@@ -2,6 +2,7 @@ import SwiftUI
 import Combine
 import UIKit
 import UserNotifications
+import CoreMotion
 
 // MARK: - Color helper
 
@@ -63,9 +64,10 @@ struct Settings: Codable, Equatable {
     var pausedUntil: Date? = nil
     var defaultMl: Int = 250
     var defaultDrinkId: String = "water"
+    var skin: String = "default"
 
     enum CodingKeys: String, CodingKey {
-        case goal, interval, activeStart, activeEnd, pausedUntil, defaultMl, defaultDrinkId
+        case goal, interval, activeStart, activeEnd, pausedUntil, defaultMl, defaultDrinkId, skin
     }
 
     init() {}
@@ -79,15 +81,17 @@ struct Settings: Codable, Equatable {
         pausedUntil = try c.decodeIfPresent(Date.self, forKey: .pausedUntil)
         defaultMl = try c.decodeIfPresent(Int.self, forKey: .defaultMl) ?? 250
         defaultDrinkId = try c.decodeIfPresent(String.self, forKey: .defaultDrinkId) ?? "water"
+        skin = try c.decodeIfPresent(String.self, forKey: .skin) ?? "default"
     }
 }
 
 struct StoreData: Codable {
     var days: [String: [DrinkEntry]] = [:]
     var settings: Settings = Settings()
+    var recentMl: [Int] = []
 
     enum CodingKeys: String, CodingKey {
-        case days, settings
+        case days, settings, recentMl
     }
 
     init() {}
@@ -96,6 +100,7 @@ struct StoreData: Codable {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         days = try c.decodeIfPresent([String: [DrinkEntry]].self, forKey: .days) ?? [:]
         settings = try c.decodeIfPresent(Settings.self, forKey: .settings) ?? Settings()
+        recentMl = try c.decodeIfPresent([Int].self, forKey: .recentMl) ?? []
     }
 }
 
@@ -121,6 +126,9 @@ final class AppModel: NSObject, ObservableObject, UNUserNotificationCenterDelega
     private var toastWork: DispatchWorkItem?
     private var celebrateWork: DispatchWorkItem?
     private var popupWork: DispatchWorkItem?
+
+    private let motion = CMMotionManager()
+    private var lastShake = Date()
 
     let quickDrinkIds = ["llama", "water", "greentea", "coffee", "juice"]
 
@@ -160,6 +168,7 @@ final class AppModel: NSObject, ObservableObject, UNUserNotificationCenterDelega
         }
         RunLoop.main.add(t, forMode: .common)
         tickTimer = t
+        startMotion()
     }
 
     // MARK: Lifecycle
@@ -269,6 +278,7 @@ final class AppModel: NSObject, ObservableObject, UNUserNotificationCenterDelega
         var arr = store.days[key] ?? []
         arr.append(DrinkEntry(drinkId: drinkId, ml: ml, time: Date()))
         store.days[key] = arr
+        recordRecent(ml)
         pruneOldDays()
         lastReminder = nil
         snoozeUntil = nil
@@ -283,11 +293,50 @@ final class AppModel: NSObject, ObservableObject, UNUserNotificationCenterDelega
         }
     }
 
-    func deleteEntry(_ id: UUID) {
-        let key = dayKey(Date())
+    func deleteEntry(_ id: UUID, date: Date = Date()) {
+        let key = dayKey(date)
         guard var arr = store.days[key] else { return }
         arr.removeAll { $0.id == id }
         store.days[key] = arr
+    }
+
+    /// 撤销今天最后一杯（摇一摇 / 撤销按钮共用）
+    func undoLast() {
+        guard var arr = store.days[dayKey(Date())], let last = arr.last else {
+            showToast("今天还没有记录可以撤销")
+            return
+        }
+        arr.removeLast()
+        store.days[dayKey(Date())] = arr
+        lastDrinkAt = arr.last?.time
+        let name = DrinkCatalog.type(last.drinkId).name
+        showToast("已撤销 · \(name) -\(last.ml) ml")
+    }
+
+    private func recordRecent(_ ml: Int) {
+        var list = store.recentMl
+        list.removeAll { $0 == ml }
+        list.insert(ml, at: 0)
+        while list.count > 6 { list.removeLast() }
+        store.recentMl = list
+    }
+
+    // MARK: - 摇一摇撤销
+
+    private func startMotion() {
+        guard motion.isAccelerometerAvailable else { return }
+        motion.accelerometerUpdateInterval = 0.1
+        motion.startAccelerometerUpdates(to: .main) { [weak self] data, _ in
+            guard let self = self, let a = data?.acceleration else { return }
+            let mag = sqrt(a.x * a.x + a.y * a.y + a.z * a.z)
+            if mag - 1.0 > 1.25 {
+                let now = Date()
+                if now.timeIntervalSince(self.lastShake) > 1.5 {
+                    self.lastShake = now
+                    self.undoLast()
+                }
+            }
+        }
     }
 
     func clearToday() {
@@ -337,6 +386,39 @@ final class AppModel: NSObject, ObservableObject, UNUserNotificationCenterDelega
         return store.days
             .filter { $0.key.hasPrefix(prefix) && $0.value.reduce(0) { $0 + $1.ml } >= goal }
             .count
+    }
+
+    // MARK: - 统计 / 皮肤
+
+    var allEntries: [DrinkEntry] {
+        store.days.values.flatMap { $0 }
+    }
+
+    var totalDrinks: Int {
+        allEntries.count
+    }
+
+    var varietyCount: Int {
+        Set(allEntries.map { $0.drinkId }).count
+    }
+
+    var recentMl: [Int] {
+        store.recentMl
+    }
+
+    var skinDef: SkinDef {
+        SkinDef.all.first(where: { $0.id == store.settings.skin }) ?? SkinDef.all[0]
+    }
+
+    func isUnlocked(_ skin: SkinDef) -> Bool {
+        skin.isUnlocked(streak: streakDays, totalDrinks: totalDrinks, variety: varietyCount)
+    }
+
+    func selectSkin(_ id: String) {
+        guard let skin = SkinDef.all.first(where: { $0.id == id }),
+              isUnlocked(skin) else { return }
+        store.settings.skin = id
+        showToast("已换上 \(skin.name)")
     }
 
     private func currentMonthPrefix() -> String {
