@@ -1,0 +1,88 @@
+name: Build Unsigned IPA
+
+on:
+  push:
+    branches: [ main ]
+    paths:
+      - 'Sources/**'
+      - 'Resources/**'
+      - 'project.yml'
+      - '.github/workflows/build.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: ios-build
+  cancel-in-progress: true
+
+jobs:
+  build:
+    if: github.actor != 'github-actions[bot]'
+    runs-on: macos-15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install XcodeGen
+        run: brew install xcodegen
+
+      - name: Generate Xcode project
+        run: xcodegen generate 2>&1 | tee build.log
+
+      - name: Build app (unsigned)
+        run: |
+          set -o pipefail
+          xcodebuild \
+            -project DrinkAlpaca.xcodeproj \
+            -scheme DrinkAlpaca \
+            -sdk iphoneos \
+            -configuration Release \
+            -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            build 2>&1 | tee -a build.log | tail -n 100
+
+      - name: Package IPA
+        run: |
+          mkdir -p Payload
+          cp -R build/Build/Products/Release-iphoneos/DrinkAlpaca.app Payload/
+          zip -qr DrinkAlpaca.ipa Payload
+          ls -la DrinkAlpaca.ipa
+
+      - name: Create Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v1.0.${{ github.run_number }}
+          name: 喝水羊驼 v1.0.${{ github.run_number }}
+          body: 自动构建的未签名 IPA（用 AltStore / SideStore 安装，免费 Apple ID 签名）
+          files: DrinkAlpaca.ipa
+
+      - name: Clean stale error log
+        if: success()
+        run: |
+          if [ -f build_error.log ]; then
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git pull --rebase origin main || true
+            git rm -f build_error.log
+            git commit -m "build ok, clean log [skip ci]" || true
+            git push origin HEAD:main || true
+          fi
+
+      - name: Save build error log
+        if: failure()
+        run: |
+          {
+            echo "run: ${{ github.run_number }}"
+            echo "----- tail of build.log -----"
+            tail -n 140 build.log 2>/dev/null || echo "(no build.log)"
+          } > build_error.log
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git pull --rebase origin main || true
+          git add -f build_error.log
+          git commit -m "build error run ${{ github.run_number }} [skip ci]" || true
+          git push origin HEAD:main || true
