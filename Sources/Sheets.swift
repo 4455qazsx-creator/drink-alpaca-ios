@@ -61,6 +61,7 @@ struct PillButton: View {
 final class DrinkSheetUI: ObservableObject {
     @Published var selectedId: String
     @Published var ml: Double = 250
+    @Published var dragBase: Double?
     var didInitDefault = false
 
     init(initialId: String) {
@@ -80,6 +81,11 @@ struct DrinkSheet: View {
 
     private var selected: DrinkType {
         DrinkCatalog.type(ui.selectedId)
+    }
+
+    private var recentMl: [Int] {
+        let presets = [100, 150, 250, 350, 500]
+        return model.recentMl.filter { !presets.contains($0) }
     }
 
     private var fillFraction: CGFloat {
@@ -123,20 +129,51 @@ struct DrinkSheet: View {
                 }
                 .padding(.horizontal, 22)
             }
-            .padding(.vertical, 14)
+            .padding(.vertical, 12)
 
-            // 会随水量上涨的杯子
+            // 近期常用杯量（一键复用）
+            if !recentMl.isEmpty {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 8) {
+                        ForEach(recentMl, id: \.self) { v in
+                            Button {
+                                withAnimation(.spring(response: 0.3, dampingFraction: 0.8)) {
+                                    ui.ml = Double(v)
+                                }
+                            } label: {
+                                Text("\(v)ml")
+                                    .font(.system(size: 12, weight: .semibold))
+                                    .foregroundColor(Int(ui.ml) == v ? .white : Color(hex: 0x5B6672))
+                                    .padding(.horizontal, 12)
+                                    .padding(.vertical, 6)
+                                    .background(Capsule().fill(Int(ui.ml) == v ? Color(hex: 0x35B6E8) : Color(hex: 0xF2F4F6)))
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                    .padding(.horizontal, 22)
+                }
+                .padding(.bottom, 4)
+            }
+
+            // 会随水量上涨的杯子（上下拖动可调量）
             ZStack(alignment: .bottom) {
                 Trapezoid(topRatio: 1.0, bottomRatio: 0.68, corner: 12)
                     .fill(Color(hex: 0xEEF4F8))
-                Rectangle()
-                    .fill(selected.color)
-                    .frame(height: 148 * fillFraction)
-                    .offset(y: -2)
+                LiquidWave(fillFraction: fillFraction, color: selected.color)
             }
             .frame(width: 118, height: 148)
             .clipShape(Trapezoid(topRatio: 1.0, bottomRatio: 0.68, corner: 12))
             .padding(.top, 2)
+            .gesture(
+                DragGesture(minimumDistance: 10)
+                    .onChanged { v in
+                        if ui.dragBase == nil { ui.dragBase = ui.ml }
+                        let next = (ui.dragBase ?? ui.ml) + (-v.translation.height / 18.0) * 10
+                        ui.ml = min(600, max(50, (next / 10).rounded() * 10))
+                    }
+                    .onEnded { _ in ui.dragBase = nil }
+            )
 
             Text("\(Int(ui.ml))ml")
                 .font(.system(size: 32, weight: .heavy, design: .rounded))
@@ -218,7 +255,7 @@ struct DrinkSheet: View {
             }
             .padding(.horizontal, 12)
             .padding(.vertical, 8)
-            .background(Capsule().fill(isSelected ? Color(hex: 0x22303C) : Color(hex: 0xF2F4F6)))
+            .background(Capsule().fill(isSelected ? Color(hex: 0x2FB3E3) : Color(hex: 0xF2F4F6)))
         }
         .buttonStyle(.plain)
     }
@@ -236,6 +273,8 @@ struct HistorySheet: View {
     @EnvironmentObject var model: AppModel
     var onClose: () -> Void
     var onAddDrink: () -> Void
+
+    @State private var selectedDate = Date()
 
     private let timeFormatter: DateFormatter = {
         let f = DateFormatter()
@@ -258,6 +297,11 @@ struct HistorySheet: View {
         return f
     }()
 
+    private var dayEntries: [DrinkEntry] { model.entries(for: selectedDate) }
+    private var dayTotal: Int { model.total(for: selectedDate) }
+    private var dayPercent: Int { min(100, dayTotal * 100 / max(model.goal, 1)) }
+    private var isToday: Bool { Calendar.current.isDateInToday(selectedDate) }
+
     var body: some View {
         ZStack(alignment: .bottom) {
             Color.black.opacity(0.38)
@@ -271,12 +315,25 @@ struct HistorySheet: View {
                         .font(.system(size: 18, weight: .bold))
                         .foregroundColor(Color(hex: 0x1B2B3A))
                     Spacer()
+                    if isToday {
+                        Button {
+                            model.undoLast()
+                        } label: {
+                            Text("撤销上一杯")
+                                .font(.system(size: 12, weight: .semibold))
+                                .foregroundColor(Color(hex: 0x5B6672))
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 6)
+                                .background(Capsule().fill(Color(hex: 0xF1F3F5)))
+                        }
+                        .buttonStyle(.plain)
+                    }
                     SheetCloseButton(action: onClose)
                 }
                 .padding(.horizontal, 22)
                 .padding(.top, 12)
 
-                Text("\(dateFormatter.string(from: Date())) · 已喝 \(model.totalToday) ml · 完成 \(model.percentToday)%")
+                Text("\(dateFormatter.string(from: selectedDate)) · 已喝 \(dayTotal) ml · 完成 \(dayPercent)%")
                     .font(.system(size: 13, weight: .medium))
                     .foregroundColor(Color(hex: 0x1FA9DC))
                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -298,10 +355,10 @@ struct HistorySheet: View {
                     .padding(.horizontal, 22)
                     .padding(.top, 14)
 
-                if model.todayEntries.isEmpty {
+                if dayEntries.isEmpty {
                     VStack(spacing: 10) {
                         Text("🦙").font(.system(size: 44))
-                        Text("今天还没有喝水记录")
+                        Text(isToday ? "今天还没有喝水记录" : "这一天没有喝水记录")
                             .font(.system(size: 14, weight: .semibold))
                             .foregroundColor(Color(hex: 0x6B7480))
                         Text("点下面的按钮补记一杯吧～")
@@ -313,7 +370,7 @@ struct HistorySheet: View {
                 } else {
                     ScrollView {
                         VStack(spacing: 0) {
-                            ForEach(Array(model.todayEntries.reversed())) { e in
+                            ForEach(Array(dayEntries.reversed())) { e in
                                 entryRow(e)
                                 Divider().padding(.leading, 44)
                             }
@@ -359,30 +416,38 @@ struct HistorySheet: View {
                 let date = Calendar.current.date(byAdding: .day, value: -offset, to: Date()) ?? Date()
                 let total = model.total(for: date)
                 let achieved = total >= model.goal
-                let isToday = (offset == 0)
-                VStack(spacing: 5) {
-                    Text(isToday ? "今天" : weekdayFormatter.string(from: date))
-                        .font(.system(size: 10, weight: .semibold))
-                        .foregroundColor(isToday ? Color(hex: 0x1FA9DC) : Color(hex: 0x9AA1AA))
-                    ZStack {
-                        Circle()
-                            .fill(achieved ? Color(hex: 0x35B6E8) : Color(hex: 0xF2F4F6))
-                        if achieved {
-                            Image(systemName: "checkmark")
-                                .font(.system(size: 12, weight: .bold))
-                                .foregroundColor(.white)
-                        } else {
-                            Text("\(Calendar.current.component(.day, from: date))")
-                                .font(.system(size: 11, weight: .semibold))
-                                .foregroundColor(Color(hex: 0x8A9099))
-                        }
+                let isSelected = Calendar.current.isDate(date, inSameDayAs: selectedDate)
+                Button {
+                    withAnimation(.easeOut(duration: 0.18)) {
+                        selectedDate = date
                     }
-                    .frame(width: 32, height: 32)
-                    Text("\(total)")
-                        .font(.system(size: 9))
-                        .foregroundColor(Color(hex: 0xA6ABB3))
+                } label: {
+                    VStack(spacing: 5) {
+                        Text(offset == 0 ? "今天" : weekdayFormatter.string(from: date))
+                            .font(.system(size: 10, weight: .semibold))
+                            .foregroundColor(isSelected ? Color(hex: 0x1FA9DC) : Color(hex: 0x9AA1AA))
+                        ZStack {
+                            Circle()
+                                .fill(achieved ? Color(hex: 0x35B6E8) : Color(hex: 0xF2F4F6))
+                                .overlay(Circle().stroke(Color(hex: 0x1FA9DC), lineWidth: isSelected ? 2 : 0))
+                            if achieved {
+                                Image(systemName: "checkmark")
+                                    .font(.system(size: 12, weight: .bold))
+                                    .foregroundColor(.white)
+                            } else {
+                                Text("\(Calendar.current.component(.day, from: date))")
+                                    .font(.system(size: 11, weight: .semibold))
+                                    .foregroundColor(Color(hex: 0x8A9099))
+                            }
+                        }
+                        .frame(width: 32, height: 32)
+                        Text("\(total)")
+                            .font(.system(size: 9))
+                            .foregroundColor(Color(hex: 0xA6ABB3))
+                    }
+                    .frame(maxWidth: .infinity)
                 }
-                .frame(maxWidth: .infinity)
+                .buttonStyle(.plain)
             }
         }
     }
@@ -405,7 +470,7 @@ struct HistorySheet: View {
                 .foregroundColor(Color(hex: 0x22303C))
             Button {
                 withAnimation(.easeOut(duration: 0.2)) {
-                    model.deleteEntry(e.id)
+                    model.deleteEntry(e.id, date: selectedDate)
                 }
             } label: {
                 Image(systemName: "minus")
@@ -511,6 +576,47 @@ struct SettingsSheet: View {
                         .padding(.horizontal, 18)
                         .background(RoundedRectangle(cornerRadius: 18).fill(Color(hex: 0xF7F8FA)))
 
+                        // 羊驼皮肤
+                        VStack(spacing: 10) {
+                            HStack {
+                                Text("羊驼皮肤")
+                                    .font(.system(size: 14, weight: .medium))
+                                    .foregroundColor(Color(hex: 0x2A3742))
+                                Spacer()
+                            }
+                            HStack(spacing: 14) {
+                                ForEach(SkinDef.all) { skin in
+                                    let unlocked = model.isUnlocked(skin)
+                                    let selected = model.store.settings.skin == skin.id
+                                    Button {
+                                        model.selectSkin(skin.id)
+                                    } label: {
+                                        VStack(spacing: 5) {
+                                            ZStack {
+                                                Circle()
+                                                    .fill(skin.bodyColor)
+                                                    .frame(width: 38, height: 38)
+                                                    .overlay(Circle().stroke(Color(hex: 0x1FA9DC), lineWidth: selected ? 2.5 : 0))
+                                                if !unlocked {
+                                                    Image(systemName: "lock.fill")
+                                                        .font(.system(size: 12, weight: .bold))
+                                                        .foregroundColor(Color(hex: 0x5B6672))
+                                                }
+                                            }
+                                            Text(unlocked ? skin.name : skin.unlockText)
+                                                .font(.system(size: 9, weight: .medium))
+                                                .foregroundColor(Color(hex: 0x8A929D))
+                                                .lineLimit(1)
+                                                .minimumScaleFactor(0.7)
+                                        }
+                                    }
+                                    .buttonStyle(.plain)
+                                }
+                            }
+                        }
+                        .padding(16)
+                        .background(RoundedRectangle(cornerRadius: 18).fill(Color(hex: 0xF7F8FA)))
+
                         // 提醒操作
                         VStack(spacing: 0) {
                             if let until = model.store.settings.pausedUntil, until > Date() {
@@ -553,7 +659,7 @@ struct SettingsSheet: View {
                         }
                         .buttonStyle(.plain)
 
-                        Text("喝水羊驼 · iOS 自用版 v1.0\n数据只保存在这台手机上")
+                        Text("喝水羊驼 · iOS 自用版 v1.1\n数据只保存在这台手机上")
                             .font(.system(size: 11))
                             .foregroundColor(Color(hex: 0xA6ABB3))
                             .multilineTextAlignment(.center)
@@ -620,5 +726,37 @@ struct SettingsSheet: View {
     private var endBinding: Binding<Int> {
         Binding(get: { model.store.settings.activeEnd },
                 set: { model.store.settings.activeEnd = $0 })
+    }
+}
+
+// MARK: - 杯子里的波浪液面
+
+struct LiquidWave: View {
+    let fillFraction: CGFloat
+    let color: Color
+
+    var body: some View {
+        TimelineView(.animation) { timeline in
+            Canvas { ctx, size in
+                let t = timeline.date.timeIntervalSinceReferenceDate
+                let h = size.height * min(max(fillFraction, 0), 1)
+                guard h > 1 else { return }
+                let amp: CGFloat = 3
+                let waveLen: CGFloat = 36
+                let phase = CGFloat(t * 2.2)
+                var p = Path()
+                p.move(to: CGPoint(x: 0, y: size.height))
+                p.addLine(to: CGPoint(x: 0, y: size.height - h))
+                var x: CGFloat = 0
+                while x <= size.width {
+                    let y = size.height - h + amp * sin((x + phase) / waveLen * .pi * 2)
+                    p.addLine(to: CGPoint(x: x, y: y))
+                    x += 3
+                }
+                p.addLine(to: CGPoint(x: size.width, y: size.height))
+                p.closeSubpath()
+                ctx.fill(p, with: .color(color))
+            }
+        }
     }
 }
