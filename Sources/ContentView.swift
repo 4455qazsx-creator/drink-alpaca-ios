@@ -186,7 +186,8 @@ struct ContentView: View {
                   goal: model.goal,
                   lastDrinkAt: model.lastDrinkAt,
                   lastGoalAt: model.lastGoalAt,
-                  pokeAt: ui.pokeAt)
+                  pokeAt: ui.pokeAt,
+                  skin: model.skinDef)
             .padding(.horizontal, 10)
             .padding(.vertical, 4)
             .contentShape(Rectangle())
@@ -209,9 +210,8 @@ struct ContentView: View {
                 } label: {
                     VStack(spacing: 6) {
                         DrinksIconView(type: t, size: 42)
-                        Text(t.en)
-                            .font(.system(size: 9.5, weight: .bold))
-                            .kerning(0.4)
+                        Text(t.name)
+                            .font(.system(size: 11, weight: .bold))
                             .foregroundColor(Color(hex: 0x8A929D))
                             .lineLimit(1)
                             .minimumScaleFactor(0.7)
@@ -369,7 +369,8 @@ struct CelebrationOverlay: View {
                 LlamaView(entries: model.todayEntries,
                           goal: model.goal,
                           lastDrinkAt: model.lastDrinkAt,
-                          lastGoalAt: model.lastGoalAt)
+                          lastGoalAt: model.lastGoalAt,
+                          skin: model.skinDef)
                     .frame(width: 260, height: 300)
                 Text("今天已经喝了 \(model.totalToday) ml，羊驼为你骄傲 🦙")
                     .font(.system(size: 14, weight: .medium))
