@@ -2,6 +2,7 @@ import SwiftUI
 
 // MARK: - 插画羊驼 + 身体分层水量
 // 主形象是一张透明底插画，喝水量以"身体内的彩色分层液体"叠加显示。
+// 动画：待机呼吸/摇摆/偶尔小跳 + 身边气泡上浮，喝水弹跳，点它晃一晃，达标连跳。
 
 struct LlamaView: View {
     let entries: [DrinkEntry]
@@ -29,11 +30,39 @@ struct LlamaView: View {
                     ArtworkImage(name: "llama")
                         .opacity(0.92)
                         .blendMode(.multiply)
+
+                    // 身边上浮的小气泡，让画面活起来
+                    bubbles(now: timeline.date, size: s)
                 }
                 .frame(width: s.width, height: s.height)
                 .modifier(LlamaMotion(lastDrinkAt: lastDrinkAt, lastGoalAt: lastGoalAt, pokeAt: pokeAt, now: timeline.date))
             }
         }
+    }
+
+    // MARK: 气泡
+
+    private func bubbles(now: Date, size: CGSize) -> some View {
+        let t = now.timeIntervalSinceReferenceDate
+        return ZStack {
+            ForEach(0..<9, id: \.self) { i in
+                let seed = Double(i)
+                let phase = (t / 4.5 + seed * 0.37).truncatingRemainder(dividingBy: 1)
+                let xRatio = 0.16 + 0.68 * (seed * 0.618).truncatingRemainder(dividingBy: 1)
+                let x = size.width * CGFloat(xRatio) + CGFloat(sin(t * 1.3 + seed * 1.7) * 6)
+                let y = size.height * CGFloat(0.94 - 0.80 * phase)
+                let d = CGFloat(8 + (i % 3) * 6)
+                Circle()
+                    .fill(Color.white.opacity(0.16 * (1 - phase)))
+                    .overlay(
+                        Circle().stroke(Color(hex: 0x7FD3F5).opacity(0.55 * (1 - phase)), lineWidth: 1.5)
+                    )
+                    .frame(width: d, height: d)
+                    .position(x: x, y: y)
+            }
+        }
+        .frame(width: size.width, height: size.height)
+        .allowsHitTesting(false)
     }
 
     private func liquidLayer(frac: CGFloat, achieved: Bool, now: Date) -> some View {
@@ -97,7 +126,9 @@ struct WaveShape: Shape {
     }
 }
 
-// MARK: - 羊驼动作（呼吸 / 喝一口弹跳 / 达成摇摆）
+// MARK: - 羊驼动作
+// 待机：呼吸起伏（纵向拉伸比横向大，像毛茸茸的身体在喘气）+ 左右摇摆 + 每 7 秒小跳一下
+// 喝水：大弹跳 + 晃头；点它：小跳 + 扭一扭；达标：连跳摇摆
 
 struct LlamaMotion: ViewModifier {
     var lastDrinkAt: Date?
@@ -107,32 +138,51 @@ struct LlamaMotion: ViewModifier {
 
     func body(content: Content) -> some View {
         let t = now.timeIntervalSinceReferenceDate
-        var bounce: CGFloat = 0
-        var tilt: Double = sin(t * 0.6) * 0.6
+        let breath = sin(t * 1.9)
+        var scaleX: CGFloat = 1 + CGFloat(breath) * 0.012
+        var scaleY: CGFloat = 1 + CGFloat(breath) * 0.020
+        var bounce: CGFloat = CGFloat(sin(t * 1.9) * 3)
+        var tilt: Double = sin(t * 0.9) * 1.8
+
+        // 待机小跳：每 7 秒跳一次，起跳时身体拉长、落地回弹
+        let cycle = t.truncatingRemainder(dividingBy: 7)
+        if cycle < 0.75 {
+            let p = cycle / 0.75
+            let hop = sin(p * Double.pi)
+            bounce += CGFloat(hop) * 16
+            scaleY += CGFloat(hop) * 0.030
+            scaleX -= CGFloat(hop) * 0.015
+            tilt += sin(p * Double.pi * 2) * 1.5
+        }
+
         if let d = lastDrinkAt {
             let e = now.timeIntervalSince(d)
-            if e >= 0 && e < 0.9 {
-                bounce += sin(e / 0.9 * .pi) * 10
+            if e >= 0 && e < 1.0 {
+                let hop = sin(e / 1.0 * Double.pi)
+                bounce += CGFloat(hop) * 24
+                scaleY += CGFloat(hop) * 0.040
+                scaleX -= CGFloat(hop) * 0.020
+                tilt += sin(e / 1.0 * Double.pi * 3) * 3
             }
         }
         if let d = lastGoalAt {
             let e = now.timeIntervalSince(d)
-            if e >= 0 && e < 1.6 {
-                bounce += abs(sin(e / 1.6 * .pi * 2)) * 14
-                tilt += sin(e / 1.6 * .pi * 4) * 2.5
+            if e >= 0 && e < 1.8 {
+                bounce += CGFloat(abs(sin(e / 1.8 * Double.pi * 2))) * 26
+                tilt += sin(e / 1.8 * Double.pi * 4) * 4
             }
         }
         if let d = pokeAt {
             let e = now.timeIntervalSince(d)
-            if e >= 0 && e < 0.6 {
-                tilt += sin(e / 0.6 * .pi * 3) * 4
+            if e >= 0 && e < 0.7 {
+                bounce += CGFloat(sin(e / 0.7 * Double.pi)) * 10
+                tilt += sin(e / 0.7 * Double.pi * 3) * 6
             }
         }
-        let breath = 1 + sin(t * 1.7) * 0.008
 
         return content
-            .scaleEffect(x: breath, y: breath)
-            .rotationEffect(.degrees(tilt))
+            .scaleEffect(x: scaleX, y: scaleY, anchor: .bottom)
+            .rotationEffect(.degrees(tilt), anchor: .bottom)
             .offset(y: -bounce)
     }
 }
