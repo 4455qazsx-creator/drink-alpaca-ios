@@ -11,9 +11,10 @@ struct LlamaView: View {
     var lastGoalAt: Date? = nil
     var pokeAt: Date? = nil
     var skin: SkinDef = SkinDef.all[0]
+    @State private var displayedFrac: CGFloat = 0
 
     var body: some View {
-        TimelineView(.animation(minimumInterval: 1.0 / 30.0)) { timeline in
+        TimelineView(.animation(minimumInterval: 1.0 / 60.0)) { timeline in
             GeometryReader { geo in
                 let s = geo.size
                 let total = entries.reduce(0) { $0 + $1.ml }
@@ -22,7 +23,7 @@ struct LlamaView: View {
 
                 ZStack {
                     // 分层液体（插画背面 + 插画半透明遮罩之间）
-                    liquidLayer(frac: frac, achieved: achieved, now: timeline.date)
+                    liquidLayer(frac: displayedFrac, achieved: achieved, now: timeline.date)
                         .frame(width: s.width, height: s.height)
                         .mask(ArtworkImage(name: "llama"))
 
@@ -36,6 +37,18 @@ struct LlamaView: View {
                 }
                 .frame(width: s.width, height: s.height)
                 .modifier(LlamaMotion(lastDrinkAt: lastDrinkAt, lastGoalAt: lastGoalAt, pokeAt: pokeAt, now: timeline.date))
+                .onAppear {
+                    // 进 App 时水位从 0 涨到当前进度，像刚倒进去一样
+                    withAnimation(.spring(response: 0.9, dampingFraction: 0.8)) {
+                        displayedFrac = frac
+                    }
+                }
+                .onChange(of: total) { _ in
+                    // 喝一杯后水位用弹簧涨上去，而不是瞬间跳变
+                    withAnimation(.spring(response: 0.7, dampingFraction: 0.72)) {
+                        displayedFrac = frac
+                    }
+                }
             }
         }
     }
