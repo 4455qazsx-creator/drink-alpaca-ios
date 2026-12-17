@@ -8,8 +8,8 @@ struct DrinksIconView: View {
 
     var body: some View {
         ZStack {
-            if UIImage(named: "icon_\(type.id)") != nil {
-                Image("icon_\(type.id)")
+            if let img = Artwork.image(named: "icon_\(type.id)") {
+                img
                     .resizable()
                     .aspectRatio(contentMode: .fit)
                     .frame(width: size, height: size)

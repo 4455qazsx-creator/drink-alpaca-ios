@@ -23,12 +23,10 @@ struct LlamaView: View {
                     // 分层液体（插画背面 + 插画半透明遮罩之间）
                     liquidLayer(frac: frac, achieved: achieved, now: timeline.date)
                         .frame(width: s.width, height: s.height)
-                        .mask(Image("llama").resizable().aspectRatio(contentMode: .fit))
+                        .mask(ArtworkImage(name: "llama"))
 
                     // 插画本体
-                    Image("llama")
-                        .resizable()
-                        .aspectRatio(contentMode: .fit)
+                    ArtworkImage(name: "llama")
                         .opacity(0.92)
                         .blendMode(.multiply)
                 }
