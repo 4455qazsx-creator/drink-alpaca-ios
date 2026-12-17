@@ -7,26 +7,13 @@ final class HomeUI: ObservableObject {
     @Published var showSettings = false
     @Published var showRemaining = false
     @Published var pokeAt: Date?
+    @Published var drinkOrder: [DrinkType]?   // 打开 App 时按常用程度排一次，避免图标在手指下跳动
     var lastLongPressAt: Date?
 }
 
 struct ContentView: View {
     @EnvironmentObject var model: AppModel
     @StateObject private var ui = HomeUI()
-
-    private let weekdayFormatter: DateFormatter = {
-        let f = DateFormatter()
-        f.locale = Locale(identifier: "zh_CN")
-        f.dateFormat = "EEE"
-        return f
-    }()
-
-    private let dayNumFormatter: DateFormatter = {
-        let f = DateFormatter()
-        f.locale = Locale(identifier: "zh_CN")
-        f.dateFormat = "d"
-        return f
-    }()
 
     var body: some View {
         ZStack {
@@ -51,26 +38,13 @@ struct ContentView: View {
 
                 quickRow
                     .padding(.horizontal, 12)
-
-                banner
-                    .padding(.horizontal, 16)
-                    .padding(.top, 12)
-                    .padding(.bottom, 10)
+                    .padding(.bottom, 14)
             }
 
             if ui.showHistory {
                 HistorySheet(onClose: {
                     withAnimation(.spring(response: 0.35, dampingFraction: 0.88)) {
                         ui.showHistory = false
-                    }
-                }, onAddDrink: {
-                    withAnimation(.spring(response: 0.35, dampingFraction: 0.88)) {
-                        ui.showHistory = false
-                    }
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.18) {
-                        withAnimation(.spring(response: 0.35, dampingFraction: 0.88)) {
-                            ui.pickerDrink = DrinkCatalog.type("water")
-                        }
                     }
                 })
                 .ignoresSafeArea(.container, edges: .bottom)
@@ -113,6 +87,16 @@ struct ContentView: View {
             if let toast = model.toastText {
                 toastView(toast)
                     .zIndex(30)
+            }
+        }
+        .onAppear {
+            if ui.drinkOrder == nil {
+                ui.drinkOrder = model.orderedDrinks()
+            }
+        }
+        .onChange(of: ui.showSettings) { showing in
+            if !showing {
+                ui.drinkOrder = model.orderedDrinks()
             }
         }
     }
@@ -321,17 +305,12 @@ struct ContentView: View {
 
     // MARK: Quick drinks
 
-    private let defaultMlById: [String: Int] = [
-        "llama": 250, "water": 250, "greentea": 300, "coffee": 200, "juice": 250,
-        "milk": 250, "soda": 330, "milktea": 500, "coconut": 330, "tea": 300
-    ]
-
-    // 底部饮品：全部 10 种横向滑动（第 6 个露出一半，暗示可以滑）
+    // 底部饮品：全部饮品横向滑动，常喝的自动靠前（第 6 个露出一半，暗示可以滑）
     // 点按 = 打开面板调量；长按 = 直接按默认量记录一杯（降低记录成本）
     private var quickRow: some View {
         ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: 2) {
-                ForEach(DrinkCatalog.all) { t in
+                ForEach(ui.drinkOrder ?? model.allDrinks) { t in
                     Button {
                         openPicker(t)
                     } label: {
@@ -342,7 +321,7 @@ struct ContentView: View {
                                 .foregroundColor(Color(hex: 0x22303C))
                                 .lineLimit(1)
                                 .minimumScaleFactor(0.7)
-                            Text("\(defaultMlById[t.id] ?? 250)ml")
+                            Text("\(model.usualMl(for: t.id))ml")
                                 .font(.system(size: 10, weight: .medium))
                                 .foregroundColor(Color(hex: 0x9AA6B4))
                         }
@@ -371,7 +350,7 @@ struct ContentView: View {
         ui.lastLongPressAt = Date()
         UIImpactFeedbackGenerator(style: .medium).impactOccurred()
         withAnimation(.spring(response: 0.45, dampingFraction: 0.75)) {
-            model.add(drinkId: t.id, ml: defaultMlById[t.id] ?? 250)
+            model.add(drinkId: t.id, ml: model.usualMl(for: t.id))
         }
     }
 
@@ -384,55 +363,6 @@ struct ContentView: View {
         withAnimation(.spring(response: 0.35, dampingFraction: 0.88)) {
             ui.pickerDrink = t
         }
-    }
-
-    // MARK: Banner
-
-    private var banner: some View {
-        Button {
-            withAnimation(.spring(response: 0.35, dampingFraction: 0.88)) {
-                ui.showHistory = true
-            }
-        } label: {
-            HStack(spacing: 10) {
-                Text(model.totalToday >= model.goal ? "🏆" : "🎯")
-                    .font(.system(size: 22))
-                VStack(alignment: .leading, spacing: 3) {
-                    Text(bannerTitle)
-                        .font(.system(size: 15, weight: .bold))
-                        .foregroundColor(Color(hex: 0x16534A))
-                    Text("本周达标 \(model.achievedDaysInLastWeek()) 天 · 点此查看记录 →")
-                        .font(.system(size: 11, weight: .medium))
-                        .foregroundColor(Color(hex: 0x3E8F80))
-                }
-                Spacer()
-                VStack(spacing: 1) {
-                    Text(weekdayFormatter.string(from: Date()))
-                        .font(.system(size: 10, weight: .bold))
-                        .foregroundColor(Color(hex: 0x3E8F80))
-                    Text(dayNumFormatter.string(from: Date()))
-                        .font(.system(size: 18, weight: .heavy, design: .rounded))
-                        .foregroundColor(Color(hex: 0x16534A))
-                }
-                .frame(width: 46, height: 46)
-                .background(RoundedRectangle(cornerRadius: 12).fill(Color.white.opacity(0.8)))
-            }
-            .padding(.horizontal, 14)
-            .frame(height: 66)
-            .background(RoundedRectangle(cornerRadius: 22).fill(Color(hex: 0xD6F4E8)))
-            .shadow(color: Color(hex: 0x7FD8BC).opacity(0.25), radius: 10, y: 4)
-        }
-        .buttonStyle(.plain)
-    }
-
-    private var bannerTitle: String {
-        if model.totalToday >= model.goal {
-            return "今日目标已达成！"
-        }
-        if model.streakDays == 0 {
-            return "今天开始喝水打卡吧"
-        }
-        return "已坚持 \(model.streakDays) 天"
     }
 
     // MARK: Reminder card
@@ -497,16 +427,31 @@ struct ContentView: View {
     private func toastView(_ text: String) -> some View {
         VStack {
             Spacer()
-            Text(text)
-                .font(.system(size: 13, weight: .semibold))
-                .foregroundColor(.white)
-                .padding(.horizontal, 16)
-                .padding(.vertical, 10)
-                .background(Capsule().fill(Color(hex: 0x22303C).opacity(0.92)))
-                .padding(.bottom, 120)
+            HStack(spacing: 12) {
+                Text(text)
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundColor(.white)
+                // 刚记录完的提示带撤销，长按记错了一键撤回
+                if text.hasPrefix("已记录") {
+                    Button {
+                        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                        withAnimation(.spring(response: 0.4, dampingFraction: 0.8)) {
+                            model.undoLast()
+                        }
+                    } label: {
+                        Text("撤销")
+                            .font(.system(size: 13, weight: .bold))
+                            .foregroundColor(Color(hex: 0x7FD8FF))
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            .padding(.horizontal, 16)
+            .padding(.vertical, 10)
+            .background(Capsule().fill(Color(hex: 0x22303C).opacity(0.92)))
+            .padding(.bottom, 120)
         }
-        .transition(.opacity)
-        .allowsHitTesting(false)
+        .transition(.move(edge: .bottom).combined(with: .opacity))
     }
 }
 
