@@ -1,5 +1,39 @@
 import SwiftUI
 
+// MARK: - 手绘饮品图标（有插画用插画，无插画回退到几何图形）
+
+struct DrinksIconView: View {
+    let type: DrinkType
+    var size: CGFloat = 36
+
+    var body: some View {
+        ZStack {
+            if UIImage(named: "icon_\(type.id)") != nil {
+                Image("icon_\(type.id)")
+                    .resizable()
+                    .aspectRatio(contentMode: .fit)
+                    .frame(width: size, height: size)
+            } else {
+                switch type.icon {
+                case .llama:
+                    Text("🦙").font(.system(size: size * 0.82))
+                case .glass:
+                    GlassIcon(color: type.color, size: size)
+                case .cup:
+                    CupIcon(color: type.color, size: size)
+                case .mug:
+                    MugIcon(color: type.color, size: size)
+                case .bottle:
+                    BottleIcon(color: type.color, size: size)
+                case .can:
+                    CanIcon(color: type.color, size: size)
+                }
+            }
+        }
+        .frame(width: size, height: size)
+    }
+}
+
 // MARK: - 杯子外形（上宽下窄、底部圆角）
 
 struct Trapezoid: Shape {
@@ -29,33 +63,6 @@ struct Trapezoid: Shape {
                        control: CGPoint(x: b0, y: rect.maxY))
         p.closeSubpath()
         return p
-    }
-}
-
-// MARK: - 各类饮品小图标
-
-struct DrinksIconView: View {
-    let type: DrinkType
-    var size: CGFloat = 36
-
-    var body: some View {
-        ZStack {
-            switch type.icon {
-            case .llama:
-                Text("🦙").font(.system(size: size * 0.82))
-            case .glass:
-                GlassIcon(color: type.color, size: size)
-            case .cup:
-                CupIcon(color: type.color, size: size)
-            case .mug:
-                MugIcon(color: type.color, size: size)
-            case .bottle:
-                BottleIcon(color: type.color, size: size)
-            case .can:
-                CanIcon(color: type.color, size: size)
-            }
-        }
-        .frame(width: size, height: size)
     }
 }
 
