@@ -56,6 +56,12 @@ struct DrinkEntry: Codable, Identifiable, Equatable {
     var time: Date
 }
 
+struct CustomDrink: Codable, Identifiable, Equatable {
+    var id: String
+    var name: String
+    var colorHex: UInt32
+}
+
 struct Settings: Codable, Equatable {
     var goal: Int = 2000
     var interval: Int = 30          // 提醒间隔（分钟）
@@ -63,11 +69,14 @@ struct Settings: Codable, Equatable {
     var activeEnd: Int = 22         // 提醒结束（小时）
     var pausedUntil: Date? = nil
     var defaultMl: Int = 250
+    var drinkUsualMl: [String: Int] = [:]   // 每种饮品的常用量（用户调好后记住）
+    var customDrinks: [CustomDrink] = []    // 用户自定义饮品
+    var weightKg: Int = 0                   // 体重（0 = 未设置，用于建议目标）
     var defaultDrinkId: String = "water"
     var skin: String = "default"
 
     enum CodingKeys: String, CodingKey {
-        case goal, interval, activeStart, activeEnd, pausedUntil, defaultMl, defaultDrinkId, skin
+        case goal, interval, activeStart, activeEnd, pausedUntil, defaultMl, drinkUsualMl, customDrinks, weightKg, defaultDrinkId, skin
     }
 
     init() {}
@@ -80,6 +89,9 @@ struct Settings: Codable, Equatable {
         activeEnd = try c.decodeIfPresent(Int.self, forKey: .activeEnd) ?? 22
         pausedUntil = try c.decodeIfPresent(Date.self, forKey: .pausedUntil)
         defaultMl = try c.decodeIfPresent(Int.self, forKey: .defaultMl) ?? 250
+        drinkUsualMl = try c.decodeIfPresent([String: Int].self, forKey: .drinkUsualMl) ?? [:]
+        customDrinks = try c.decodeIfPresent([CustomDrink].self, forKey: .customDrinks) ?? []
+        weightKg = try c.decodeIfPresent(Int.self, forKey: .weightKg) ?? 0
         defaultDrinkId = try c.decodeIfPresent(String.self, forKey: .defaultDrinkId) ?? "water"
         skin = try c.decodeIfPresent(String.self, forKey: .skin) ?? "default"
     }
@@ -175,6 +187,7 @@ final class AppModel: NSObject, ObservableObject, UNUserNotificationCenterDelega
 
     func onAppear() {
         UNUserNotificationCenter.current().delegate = self
+        registerNotificationActions()
         UNUserNotificationCenter.current().getNotificationSettings { [weak self] s in
             DispatchQueue.main.async {
                 self?.notificationsAllowed = (s.authorizationStatus == .authorized || s.authorizationStatus == .provisional)
@@ -205,6 +218,44 @@ final class AppModel: NSObject, ObservableObject, UNUserNotificationCenterDelega
                                 willPresent notification: UNNotification,
                                 withCompletionHandler completionHandler: @escaping (UNNotificationPresentationOptions) -> Void) {
         completionHandler([.banner, .sound])
+    }
+
+    // 通知上的快捷按钮：不打开 App 也能记一杯 / 推迟提醒
+    private func registerNotificationActions() {
+        let drinkAction = UNNotificationAction(identifier: "DRINK_USUAL",
+                                               title: "记一杯水",
+                                               options: [])
+        let snoozeAction = UNNotificationAction(identifier: "SNOOZE_30",
+                                                title: "30 分钟后再提醒",
+                                                options: [])
+        let category = UNNotificationCategory(identifier: "DRINK_REMINDER",
+                                              actions: [drinkAction, snoozeAction],
+                                              intentIdentifiers: [],
+                                              options: [])
+        UNUserNotificationCenter.current().setNotificationCategories([category])
+    }
+
+    func userNotificationCenter(_ center: UNUserNotificationCenter,
+                                didReceive response: UNNotificationResponse,
+                                withCompletionHandler completionHandler: @escaping () -> Void) {
+        switch response.actionIdentifier {
+        case "DRINK_USUAL":
+            DispatchQueue.main.async {
+                self.add(drinkId: "water", ml: self.usualMl(for: "water"))
+            }
+        case "SNOOZE_30":
+            let content = UNMutableNotificationContent()
+            content.title = "🦙 喝水羊驼"
+            content.body = reminderBody()
+            content.sound = .default
+            content.categoryIdentifier = "DRINK_REMINDER"
+            let trig = UNTimeIntervalNotificationTrigger(timeInterval: 30 * 60, repeats: false)
+            UNUserNotificationCenter.current().add(
+                UNNotificationRequest(identifier: "drink.snooze", content: content, trigger: trig))
+        default:
+            break
+        }
+        completionHandler()
     }
 
     // MARK: Basic queries
@@ -242,18 +293,28 @@ final class AppModel: NSObject, ObservableObject, UNUserNotificationCenterDelega
     }
 
     var streakDays: Int {
+        // 连续达标天数；每个自然月有一次「冻结」机会，偶尔漏一天不清零
         let cal = Calendar.current
         var day = Date()
-        var count = 0
         if total(for: day) < goal {
             guard let y = cal.date(byAdding: .day, value: -1, to: day) else { return 0 }
             day = y
         }
-        while total(for: day) >= goal {
-            count += 1
+        var count = 0
+        var freezeUsedMonths = Set<String>()
+        for _ in 0..<365 {
+            if total(for: day) >= goal {
+                count += 1
+            } else {
+                let monthKey = String(dayKey(day).prefix(7))
+                if count > 0 && !freezeUsedMonths.contains(monthKey) {
+                    freezeUsedMonths.insert(monthKey)
+                } else {
+                    break
+                }
+            }
             guard let prev = cal.date(byAdding: .day, value: -1, to: day) else { break }
             day = prev
-            if count > 3650 { break }
         }
         return count
     }
@@ -269,28 +330,116 @@ final class AppModel: NSObject, ObservableObject, UNUserNotificationCenterDelega
         return count
     }
 
+    // MARK: 全部饮品（含自定义）
+
+    var allDrinks: [DrinkType] {
+        DrinkCatalog.all + store.settings.customDrinks.map {
+            DrinkType(id: $0.id, name: $0.name, en: "CUSTOM", colorHex: $0.colorHex, icon: .glass)
+        }
+    }
+
+    func drinkType(_ id: String) -> DrinkType {
+        allDrinks.first(where: { $0.id == id }) ?? DrinkCatalog.type(id)
+    }
+
+    /// 底部饮品排序：喝得越多的越靠前，没喝过的保持原顺序
+    func orderedDrinks() -> [DrinkType] {
+        var counts: [String: Int] = [:]
+        for entries in store.days.values {
+            for e in entries { counts[e.drinkId, default: 0] += 1 }
+        }
+        return allDrinks.enumerated()
+            .sorted { a, b in
+                let ca = counts[a.element.id] ?? 0
+                let cb = counts[b.element.id] ?? 0
+                return ca != cb ? ca > cb : a.offset < b.offset
+            }
+            .map { $0.element }
+    }
+
+    func addCustomDrink(name: String, colorHex: UInt32) {
+        let trimmed = name.trimmingCharacters(in: .whitespaces)
+        guard !trimmed.isEmpty else { return }
+        let drink = CustomDrink(id: "custom_\(UUID().uuidString.prefix(8))", name: trimmed, colorHex: colorHex)
+        store.settings.customDrinks.append(drink)
+        showToast("已添加「\(trimmed)」")
+    }
+
+    func deleteCustomDrink(_ id: String) {
+        store.settings.customDrinks.removeAll { $0.id == id }
+    }
+
+    /// 按体重建议的每日目标（约 30ml/kg，取整到 50）
+    var suggestedGoal: Int? {
+        let w = store.settings.weightKg
+        guard w > 0 else { return nil }
+        return Int((Double(w) * 30 / 50).rounded()) * 50
+    }
+
+    // MARK: 每种饮品的常用量
+
+    private let builtInUsualMl: [String: Int] = [
+        "llama": 250, "water": 250, "greentea": 300, "coffee": 200, "juice": 250,
+        "milk": 250, "soda": 330, "milktea": 500, "coconut": 330, "tea": 300
+    ]
+
+    /// 某种饮品的常用量：用户调过的优先，其次内置值，最后全局默认
+    func usualMl(for drinkId: String) -> Int {
+        store.settings.drinkUsualMl[drinkId] ?? builtInUsualMl[drinkId] ?? store.settings.defaultMl
+    }
+
+    func setUsualMl(_ ml: Int, for drinkId: String) {
+        store.settings.drinkUsualMl[drinkId] = min(1000, max(50, ml))
+    }
+
     // MARK: Mutations
 
-    func add(drinkId: String, ml: Int) {
+    func add(drinkId: String, ml: Int, at date: Date = Date()) {
         guard ml > 0 else { return }
-        let key = dayKey(Date())
+        let key = dayKey(date)
+        let isToday = Calendar.current.isDateInToday(date)
         let before = totalToday
         var arr = store.days[key] ?? []
-        arr.append(DrinkEntry(drinkId: drinkId, ml: ml, time: Date()))
+        arr.append(DrinkEntry(drinkId: drinkId, ml: ml, time: date))
+        arr.sort { $0.time < $1.time }
         store.days[key] = arr
+        // 记一杯的同时，把这个量记为该饮品的常用量（下次长按就记这个量）
+        store.settings.drinkUsualMl[drinkId] = min(1000, max(50, ml))
         recordRecent(ml)
         pruneOldDays()
-        lastReminder = nil
-        snoozeUntil = nil
-        reminderPopup = nil
-        lastDrinkAt = Date()
-        if before < goal && totalToday >= goal {
-            lastGoalAt = Date()
-            triggerCelebration()
+        let name = drinkType(drinkId).name
+        if isToday {
+            lastReminder = nil
+            snoozeUntil = nil
+            reminderPopup = nil
+            lastDrinkAt = Date()
+            if before < goal && totalToday >= goal {
+                lastGoalAt = Date()
+                triggerCelebration()
+            } else {
+                showToast("已记录 · \(name) +\(ml) ml")
+            }
         } else {
-            let name = DrinkCatalog.type(drinkId).name
-            showToast("已记录 · \(name) +\(ml) ml")
+            showToast("已补记 · \(name) +\(ml) ml")
         }
+    }
+
+    /// 编辑一条已记录（改饮品 / 量 / 时间，跨天移动也可以）
+    func updateEntry(_ entry: DrinkEntry, drinkId: String, ml: Int, time: Date) {
+        for key in Array(store.days.keys) {
+            store.days[key]?.removeAll { $0.id == entry.id }
+        }
+        var updated = entry
+        updated.drinkId = drinkId
+        updated.ml = min(1000, max(50, ml))
+        updated.time = time
+        let key = dayKey(time)
+        var arr = store.days[key] ?? []
+        arr.append(updated)
+        arr.sort { $0.time < $1.time }
+        store.days[key] = arr
+        store.settings.drinkUsualMl[drinkId] = updated.ml
+        showToast("已保存修改")
     }
 
     func deleteEntry(_ id: UUID, date: Date = Date()) {
@@ -309,7 +458,7 @@ final class AppModel: NSObject, ObservableObject, UNUserNotificationCenterDelega
         arr.removeLast()
         store.days[dayKey(Date())] = arr
         lastDrinkAt = arr.last?.time
-        let name = DrinkCatalog.type(last.drinkId).name
+        let name = drinkType(last.drinkId).name
         showToast("已撤销 · \(name) -\(last.ml) ml")
     }
 
@@ -371,7 +520,7 @@ final class AppModel: NSObject, ObservableObject, UNUserNotificationCenterDelega
 
     func drinkDefaultFromReminder() {
         reminderPopup = nil
-        add(drinkId: store.settings.defaultDrinkId, ml: store.settings.defaultMl)
+        add(drinkId: store.settings.defaultDrinkId, ml: usualMl(for: store.settings.defaultDrinkId))
     }
 
     func monthTotal() -> Int {
@@ -493,6 +642,7 @@ final class AppModel: NSObject, ObservableObject, UNUserNotificationCenterDelega
             content.title = "🦙 喝水羊驼"
             content.body = reminderBody()
             content.sound = .default
+            content.categoryIdentifier = "DRINK_REMINDER"
             // 前台由 in-app 卡片展示，不重复弹系统横幅
             if UIApplication.shared.applicationState == .background {
                 UNUserNotificationCenter.current().add(UNNotificationRequest(identifier: UUID().uuidString, content: content, trigger: nil))
@@ -518,6 +668,7 @@ final class AppModel: NSObject, ObservableObject, UNUserNotificationCenterDelega
         content.title = "🦙 喝水羊驼"
         content.body = reminderBody()
         content.sound = .default
+        content.categoryIdentifier = "DRINK_REMINDER"
         let trig = UNTimeIntervalNotificationTrigger(timeInterval: delay, repeats: false)
         UNUserNotificationCenter.current().add(UNNotificationRequest(identifier: "drink.next", content: content, trigger: trig))
     }
